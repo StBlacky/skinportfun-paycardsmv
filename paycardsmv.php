@@ -2,8 +2,8 @@
 /*
   Plugin Name: visa/mc/ips payment woocommerce multicurrency GBP/EUR/USD/RUB
   Plugin URI: https://github.com/StBlacky/skinportfun-paycardsmv
-  Description: APPEX / Universal API (payment/init, HMAC-SHA256).
-  Version: 1.3.7
+  Description: APPEX / Universal API (payment/init, MD5 signatures).
+  Version: 1.3.8
   Author: StB
   Author URI:
   Text Domain: paycardsmv
@@ -53,7 +53,7 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 			public function admin_options() {
 				?>
 				<h3>mygate</h3>
-				<p><?php esc_html_e( 'Universal API: set payment URL to …/api/payment/init. Signatures use HMAC-SHA256. Email and phone are taken from the WooCommerce order (required by the gateway).', 'paycardsmv' ); ?></p>
+				<p><?php esc_html_e( 'Universal API: set payment URL to …/api/payment/init. This merchant signs with MD5 (cabinet setting; PDF examples show HMAC-SHA256). Email and phone are taken from the WooCommerce order (required by the gateway).', 'paycardsmv' ); ?></p>
 				<table class="form-table">
 					<?php $this->generate_settings_html(); ?>
 				</table>
@@ -153,42 +153,52 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 			}
 
 			/**
-			 * Universal API: HMAC-SHA256 over "params:key_1:key_2" with key_1.key_2 as the HMAC key.
+			 * Merchant cabinet uses MD5 for all Universal API requests (init/check/pay),
+			 * not the HMAC-SHA256 shown in the public PDF examples.
+			 * Same colon-chain as the docs, then MD5 of "params:key_1:key_2".
 			 *
 			 * @param string $base Payload ending with a colon after the last business param.
 			 */
 			protected function make_signature( $base, $key1, $key2 ) {
 				$key1 = (string) $key1;
 				$key2 = htmlspecialchars_decode( (string) $key2 );
-				return strtoupper( hash_hmac( 'sha256', $base . $key1 . ':' . $key2, $key1 . $key2 ) );
+				return strtoupper( md5( $base . $key1 . ':' . $key2 ) );
 			}
 
-			protected function make_signature_md5( $base, $key1, $key2 ) {
+			protected function make_signature_hmac_md5( $base, $key1, $key2 ) {
 				$key1 = (string) $key1;
 				$key2 = htmlspecialchars_decode( (string) $key2 );
 				return strtoupper( hash_hmac( 'md5', $base . $key1 . ':' . $key2, $key1 . $key2 ) );
 			}
 
+			protected function make_signature_hmac_sha256( $base, $key1, $key2 ) {
+				$key1 = (string) $key1;
+				$key2 = htmlspecialchars_decode( (string) $key2 );
+				return strtoupper( hash_hmac( 'sha256', $base . $key1 . ':' . $key2, $key1 . $key2 ) );
+			}
+
 			/**
-			 * Compare gateway signature to our HMAC digest.
-			 * Live check from APPEX arrived with only 32 hex chars (SHA256 is 64);
-			 * accept exact match, a prefix of SHA256, or HMAC-MD5 (also 32 hex).
+			 * Verify inbound gateway signature. Primary: plain MD5 (cabinet setting).
+			 * Also accept HMAC-MD5 / HMAC-SHA256 in case a hop still uses the PDF example.
 			 */
 			protected function signature_matches( $base, $key1, $key2, $given ) {
 				$given = strtoupper( preg_replace( '/\s+/', '', (string) $given ) );
 				if ( '' === $given ) {
 					return false;
 				}
-				$sha = $this->make_signature( $base, $key1, $key2 );
-				if ( hash_equals( $sha, $given ) ) {
-					return true;
-				}
-				$given_len = strlen( $given );
-				if ( $given_len >= 32 && $given_len < strlen( $sha ) && hash_equals( substr( $sha, 0, $given_len ), $given ) ) {
-					return true;
-				}
-				if ( 32 === $given_len && hash_equals( $this->make_signature_md5( $base, $key1, $key2 ), $given ) ) {
-					return true;
+				$candidates = array(
+					$this->make_signature( $base, $key1, $key2 ),
+					$this->make_signature_hmac_md5( $base, $key1, $key2 ),
+					$this->make_signature_hmac_sha256( $base, $key1, $key2 ),
+				);
+				foreach ( $candidates as $expected ) {
+					if ( hash_equals( $expected, $given ) ) {
+						return true;
+					}
+					$given_len = strlen( $given );
+					if ( $given_len >= 32 && $given_len < strlen( $expected ) && hash_equals( substr( $expected, 0, $given_len ), $given ) ) {
+						return true;
+					}
 				}
 				return false;
 			}
@@ -197,7 +207,7 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 			 * Plugin version from the file header (proves which build is loaded on the site).
 			 */
 			protected function plugin_version() {
-				return '1.3.7';
+				return '1.3.8';
 			}
 
 			/**
@@ -527,8 +537,8 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				$number  = 1 === $attempt ? (string) $order->get_id() : $order->get_id() . '-' . $attempt;
 				$amount  = number_format( (float) $order->get_total(), 2, '.', '' );
 				/* translators: %s: order number */
-				// Proven wire format from skinportfun Probe that passed init HMAC (gateway answered 130, not 112):
-				// sign and body both use urlencode(description); build_form_body encodes once more on the wire.
+				// Proven wire format: sign and body both use urlencode(description);
+				// build_form_body encodes once more on the wire. Signature algorithm is MD5 (cabinet).
 				$description = urlencode( sprintf( __( 'Payment for order #%s', 'paycardsmv' ), $order->get_id() ) );
 				$trtype      = '1';
 
@@ -768,7 +778,9 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 							'given_len'     => strlen( $given ),
 							'expected_sig'  => $expected_sig,
 							'expected_len'  => strlen( $expected_sig ),
-							'expected_md5'  => $this->make_signature_md5( $base, $key1, $key2 ),
+							'expected_md5'       => $this->make_signature( $base, $key1, $key2 ),
+							'expected_hmac_md5'  => $this->make_signature_hmac_md5( $base, $key1, $key2 ),
+							'expected_hmac_sha256' => $this->make_signature_hmac_sha256( $base, $key1, $key2 ),
 						)
 					);
 					$this->respond_plain( 'Signature error' );
@@ -875,7 +887,9 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 							'given_len'    => strlen( $given ),
 							'expected_sig' => $expected_sig,
 							'expected_len' => strlen( $expected_sig ),
-							'expected_md5' => $this->make_signature_md5( $base, $key1, $key2 ),
+							'expected_md5'         => $this->make_signature( $base, $key1, $key2 ),
+							'expected_hmac_md5'    => $this->make_signature_hmac_md5( $base, $key1, $key2 ),
+							'expected_hmac_sha256' => $this->make_signature_hmac_sha256( $base, $key1, $key2 ),
 							'post'         => $_POST, // phpcs:ignore WordPress.Security.NonceVerification.Missing
 						)
 					);
@@ -1247,7 +1261,7 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				<div class="wrap">
 					<h1><?php esc_html_e( 'mygate: checkURL / payURL test', 'paycardsmv' ); ?></h1>
 					<p><strong>paycardsmv <?php echo esc_html( $this->plugin_version() ); ?></strong>
-						— <?php esc_html_e( 'if this is not 1.3.7, the site is still running an old file.', 'paycardsmv' ); ?></p>
+						— <?php esc_html_e( 'if this is not 1.3.8, the site is still running an old file.', 'paycardsmv' ); ?></p>
 					<p><?php esc_html_e( 'Last callback failure dump:', 'paycardsmv' ); ?>
 						<code><?php echo esc_html( $this->get_debug_log_path() . '.last-callback.json' ); ?></code></p>
 					<p><?php esc_html_e( 'The test sends to checkURL or payURL the same signed request the gateway sends (sections 3.2.1 and 3.4) and shows what the site answered. The order is not changed.', 'paycardsmv' ); ?></p>
