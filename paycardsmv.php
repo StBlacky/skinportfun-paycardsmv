@@ -3,7 +3,7 @@
   Plugin Name: visa/mc/ips payment woocommerce multicurrency GBP/EUR/USD/RUB
   Plugin URI: https://github.com/StBlacky/skinportfun-paycardsmv
   Description: APPEX / Universal API (payment/init, HMAC-SHA256).
-  Version: 1.3.2
+  Version: 1.3.3
   Author: StB
   Author URI:
   Text Domain: paycardsmv
@@ -161,6 +161,33 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				$key1 = (string) $key1;
 				$key2 = htmlspecialchars_decode( (string) $key2 );
 				return strtoupper( hash_hmac( 'sha256', $base . $key1 . ':' . $key2, $key1 . $key2 ) );
+			}
+
+			/**
+			 * Description is signed urlencoded in Universal API, but PHP application/x-www-form-urlencoded
+			 * decoding turns "+" into space. Gateway may still have signed the urlencoded form
+			 * (e.g. Payment+for+order+%2351837). Try compatible variants when verifying callbacks.
+			 *
+			 * @return string[]
+			 */
+			protected function description_signature_variants( $description ) {
+				$description = (string) $description;
+				$plain       = urldecode( str_replace( '+', ' ', $description ) );
+				$variants    = array(
+					$description,
+					urlencode( $plain ),
+					rawurlencode( $plain ),
+					$plain,
+					str_replace( ' ', '+', $plain ),
+				);
+				$out         = array();
+				foreach ( $variants as $variant ) {
+					if ( '' === $variant ) {
+						continue;
+					}
+					$out[ $variant ] = $variant;
+				}
+				return array_values( $out );
 			}
 
 			protected function parse_gateway_html_error( $raw ) {
@@ -419,8 +446,9 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				$number  = 1 === $attempt ? (string) $order->get_id() : $order->get_id() . '-' . $attempt;
 				$amount  = number_format( (float) $order->get_total(), 2, '.', '' );
 				/* translators: %s: order number */
-				$description = urlencode( sprintf( __( 'Payment for order #%s', 'paycardsmv' ), $order->get_id() ) );
-				$trtype      = '1';
+				$description_plain  = sprintf( __( 'Payment for order #%s', 'paycardsmv' ), $order->get_id() );
+				$description_signed = urlencode( $description_plain );
+				$trtype             = '1';
 
 				$ip_address      = $this->get_client_ip();
 				$user_agent      = $this->header_value( 'HTTP_USER_AGENT', 512, 'Mozilla/5.0' );
@@ -428,13 +456,14 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				$browser_accept  = $this->header_value( 'HTTP_ACCEPT', 255, 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' );
 				$browser_lang    = trim( (string) strtok( $accept_language, ',;' ) );
 
-				$base = $amount . ':' . $amountcurr . ':' . $currency . ':' . $number . ':' . $description . ':' . $trtype . ':' . $account . ':';
+				// Sign with urlencoded description; send plain in body (urlencoded once by build_form_body).
+				$base = $amount . ':' . $amountcurr . ':' . $currency . ':' . $number . ':' . $description_signed . ':' . $trtype . ':' . $account . ':';
 				$post = array(
 					'amount'          => $amount,
 					'amountcurr'      => $amountcurr,
 					'currency'        => $currency,
 					'number'          => $number,
-					'description'     => $description,
+					'description'     => $description_plain,
 					'trtype'          => $trtype,
 					'account'         => $account,
 					'user_id'         => $this->get_payer_user_id( $order ),
@@ -599,26 +628,48 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					$p[ $key ] = $this->post_value( $key );
 				}
 
-				$base = $p['amount'] . ':' . $p['amountcurr'] . ':' . $p['currency'] . ':' . $p['number'] . ':' . $p['description'] . ':' . $p['trtype'] . ':'
-					. $p['payamount'] . ':' . $p['percentplus'] . ':' . $p['percentminus'] . ':' . $p['account'] . ':';
-				if ( '' !== $p['backURL'] ) {
-					$base .= $p['backURL'] . ':';
-				}
-				if ( '' !== $p['cf1'] || '' !== $p['cf2'] || '' !== $p['cf3'] ) {
-					$base .= $p['cf1'] . ':' . $p['cf2'] . ':' . $p['cf3'] . ':';
-				}
-				$base .= $p['transID'] . ':' . $p['datetime'] . ':';
-
 				list( $key1, $key2 ) = $this->get_secret_pair( $p['amountcurr'], $p['currency'] );
-				$signature_ok        = hash_equals( $this->make_signature( $base, $key1, $key2 ), strtoupper( $p['signature'] ) );
-				$selftest            = $this->is_selftest_request();
+				$given               = strtoupper( $p['signature'] );
+				$signature_ok        = false;
+				$base                = '';
+				$matched_description = $p['description'];
+				foreach ( $this->description_signature_variants( $p['description'] ) as $description ) {
+					$candidate = $p['amount'] . ':' . $p['amountcurr'] . ':' . $p['currency'] . ':' . $p['number'] . ':' . $description . ':' . $p['trtype'] . ':'
+						. $p['payamount'] . ':' . $p['percentplus'] . ':' . $p['percentminus'] . ':' . $p['account'] . ':';
+					if ( '' !== $p['backURL'] ) {
+						$candidate .= $p['backURL'] . ':';
+					}
+					if ( '' !== $p['cf1'] || '' !== $p['cf2'] || '' !== $p['cf3'] ) {
+						$candidate .= $p['cf1'] . ':' . $p['cf2'] . ':' . $p['cf3'] . ':';
+					}
+					$candidate .= $p['transID'] . ':' . $p['datetime'] . ':';
+					if ( hash_equals( $this->make_signature( $candidate, $key1, $key2 ), $given ) ) {
+						$signature_ok        = true;
+						$base                = $candidate;
+						$matched_description = $description;
+						break;
+					}
+					if ( '' === $base ) {
+						$base = $candidate;
+					}
+				}
+				$selftest = $this->is_selftest_request();
 				if ( $selftest ) {
 					header( 'X-Mygate-Signature: ' . ( $signature_ok ? 'ok' : 'fail' ) );
 				}
 				if ( ! $signature_ok ) {
-					$this->write_debug_log( 'pay_signature_error', array( 'order' => $p['number'], 'base' => $base ) );
+					$this->write_debug_log(
+						'pay_signature_error',
+						array(
+							'order'        => $p['number'],
+							'base'         => $base,
+							'description'  => $p['description'],
+							'desc_tried'   => $this->description_signature_variants( $p['description'] ),
+						)
+					);
 					$this->respond_plain( 'Signature error' );
 				}
+				$p['description'] = $matched_description;
 
 				$order = wc_get_order( $this->order_id_from_number( $p['number'] ) );
 				if ( ! $order ) {
@@ -663,25 +714,50 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					$p[ $key ] = $this->post_value( $key );
 				}
 
-				$base = 'pay:' . $p['amount'] . ':' . $p['amountcurr'] . ':' . $p['currency'] . ':' . $p['number'] . ':' . $p['description'] . ':' . $p['trtype'] . ':' . $p['account'] . ':';
-				if ( '' !== $p['cf1'] || '' !== $p['cf2'] || '' !== $p['cf3'] ) {
-					$base .= $p['cf1'] . ':' . $p['cf2'] . ':' . $p['cf3'] . ':';
-				}
-				if ( '' !== $p['backURL'] ) {
-					$base .= $p['backURL'] . ':';
-				}
-				$base .= $p['transID'] . ':' . $p['datetime'] . ':';
-
 				list( $key1, $key2 ) = $this->get_secret_pair( $p['amountcurr'], $p['currency'] );
-				$signature_ok        = hash_equals( $this->make_signature( $base, $key1, $key2 ), strtoupper( $p['signature'] ) );
-				$selftest            = $this->is_selftest_request();
+				$given               = strtoupper( $p['signature'] );
+				$signature_ok        = false;
+				$base                = '';
+				$matched_description = $p['description'];
+				foreach ( $this->description_signature_variants( $p['description'] ) as $description ) {
+					// 3.2.1: opertype, amount, amountcurr, currency, number, description, trtype, account, [cf1,cf2,cf3], [backURL], transID, datetime, key_1, key_2
+					$candidate = 'pay:' . $p['amount'] . ':' . $p['amountcurr'] . ':' . $p['currency'] . ':' . $p['number'] . ':' . $description . ':' . $p['trtype'] . ':' . $p['account'] . ':';
+					if ( '' !== $p['cf1'] || '' !== $p['cf2'] || '' !== $p['cf3'] ) {
+						$candidate .= $p['cf1'] . ':' . $p['cf2'] . ':' . $p['cf3'] . ':';
+					}
+					if ( '' !== $p['backURL'] ) {
+						$candidate .= $p['backURL'] . ':';
+					}
+					$candidate .= $p['transID'] . ':' . $p['datetime'] . ':';
+					if ( hash_equals( $this->make_signature( $candidate, $key1, $key2 ), $given ) ) {
+						$signature_ok        = true;
+						$base                = $candidate;
+						$matched_description = $description;
+						break;
+					}
+					if ( '' === $base ) {
+						$base = $candidate;
+					}
+				}
+				$selftest = $this->is_selftest_request();
 				if ( $selftest ) {
 					header( 'X-Mygate-Signature: ' . ( $signature_ok ? 'ok' : 'fail' ) );
 				}
 				if ( ! $signature_ok ) {
-					$this->write_debug_log( 'check_signature_error', array( 'order' => $p['number'], 'base' => $base ) );
+					$this->write_debug_log(
+						'check_signature_error',
+						array(
+							'order'       => $p['number'],
+							'base'        => $base,
+							'description' => $p['description'],
+							'desc_tried'  => $this->description_signature_variants( $p['description'] ),
+							'datetime'    => $p['datetime'],
+							'transID'     => $p['transID'],
+						)
+					);
 					$this->respond_plain( 'Signature error' );
 				}
+				$p['description'] = $matched_description;
 
 				$order = wc_get_order( $this->order_id_from_number( $p['number'] ) );
 				if ( ! $order ) {
@@ -847,11 +923,12 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					return array( 'error' => __( 'Payment gateway is not configured', 'paycardsmv' ) );
 				}
 
-				$number      = $order->get_id() . '-PROBE' . time();
-				$amount      = number_format( (float) $order->get_total(), 2, '.', '' );
+				$number = $order->get_id() . '-PROBE' . time();
+				$amount = number_format( (float) $order->get_total(), 2, '.', '' );
 				/* translators: %s: order number */
-				$description = urlencode( sprintf( __( 'Payment for order #%s', 'paycardsmv' ), $order->get_id() ) );
-				$trtype      = '1';
+				$description_plain  = sprintf( __( 'Payment for order #%s', 'paycardsmv' ), $order->get_id() );
+				$description_signed = urlencode( $description_plain );
+				$trtype             = '1';
 
 				$ip_address      = $this->get_client_ip();
 				$user_agent      = $this->header_value( 'HTTP_USER_AGENT', 512, 'Mozilla/5.0' );
@@ -859,13 +936,13 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				$browser_accept  = $this->header_value( 'HTTP_ACCEPT', 255, 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' );
 				$browser_lang    = trim( (string) strtok( $accept_language, ',;' ) );
 
-				$base = $amount . ':' . $amountcurr . ':' . $currency . ':' . $number . ':' . $description . ':' . $trtype . ':' . $account . ':';
+				$base = $amount . ':' . $amountcurr . ':' . $currency . ':' . $number . ':' . $description_signed . ':' . $trtype . ':' . $account . ':';
 				$post = array(
 					'amount'          => $amount,
 					'amountcurr'      => $amountcurr,
 					'currency'        => $currency,
 					'number'          => $number,
-					'description'     => $description,
+					'description'     => $description_plain,
 					'trtype'          => $trtype,
 					'account'         => $account,
 					'user_id'         => $this->get_payer_user_id( $order ),
