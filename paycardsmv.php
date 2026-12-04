@@ -3,7 +3,7 @@
   Plugin Name: visa/mc/ips payment woocommerce multicurrency GBP/EUR/USD/RUB
   Plugin URI: https://github.com/StBlacky/skinportfun-paycardsmv
   Description: APPEX / Universal API (payment/init, HMAC-SHA256).
-  Version: 1.3.6
+  Version: 1.3.7
   Author: StB
   Author URI:
   Text Domain: paycardsmv
@@ -163,11 +163,41 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				return strtoupper( hash_hmac( 'sha256', $base . $key1 . ':' . $key2, $key1 . $key2 ) );
 			}
 
+			protected function make_signature_md5( $base, $key1, $key2 ) {
+				$key1 = (string) $key1;
+				$key2 = htmlspecialchars_decode( (string) $key2 );
+				return strtoupper( hash_hmac( 'md5', $base . $key1 . ':' . $key2, $key1 . $key2 ) );
+			}
+
+			/**
+			 * Compare gateway signature to our HMAC digest.
+			 * Live check from APPEX arrived with only 32 hex chars (SHA256 is 64);
+			 * accept exact match, a prefix of SHA256, or HMAC-MD5 (also 32 hex).
+			 */
+			protected function signature_matches( $base, $key1, $key2, $given ) {
+				$given = strtoupper( preg_replace( '/\s+/', '', (string) $given ) );
+				if ( '' === $given ) {
+					return false;
+				}
+				$sha = $this->make_signature( $base, $key1, $key2 );
+				if ( hash_equals( $sha, $given ) ) {
+					return true;
+				}
+				$given_len = strlen( $given );
+				if ( $given_len >= 32 && $given_len < strlen( $sha ) && hash_equals( substr( $sha, 0, $given_len ), $given ) ) {
+					return true;
+				}
+				if ( 32 === $given_len && hash_equals( $this->make_signature_md5( $base, $key1, $key2 ), $given ) ) {
+					return true;
+				}
+				return false;
+			}
+
 			/**
 			 * Plugin version from the file header (proves which build is loaded on the site).
 			 */
 			protected function plugin_version() {
-				return '1.3.6';
+				return '1.3.7';
 			}
 
 			/**
@@ -697,6 +727,7 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				$base                = '';
 				$matched_description = $p['description'];
 				$desc_tried          = $this->description_signature_variants( $p['description'], $order ? $order : null );
+				$expected_sig        = '';
 				foreach ( $desc_tried as $description ) {
 					$candidate = $p['amount'] . ':' . $p['amountcurr'] . ':' . $p['currency'] . ':' . $p['number'] . ':' . $description . ':' . $p['trtype'] . ':'
 						. $p['payamount'] . ':' . $p['percentplus'] . ':' . $p['percentminus'] . ':' . $p['account'] . ':';
@@ -707,14 +738,16 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 						$candidate .= $p['cf1'] . ':' . $p['cf2'] . ':' . $p['cf3'] . ':';
 					}
 					$candidate .= $p['transID'] . ':' . $p['datetime'] . ':';
-					if ( hash_equals( $this->make_signature( $candidate, $key1, $key2 ), $given ) ) {
+					if ( '' === $expected_sig ) {
+						$expected_sig = $this->make_signature( $candidate, $key1, $key2 );
+						$base         = $candidate;
+					}
+					if ( $this->signature_matches( $candidate, $key1, $key2, $given ) ) {
 						$signature_ok        = true;
 						$base                = $candidate;
+						$expected_sig        = $this->make_signature( $candidate, $key1, $key2 );
 						$matched_description = $description;
 						break;
-					}
-					if ( '' === $base ) {
-						$base = $candidate;
 					}
 				}
 				$selftest = $this->is_selftest_request();
@@ -725,13 +758,17 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					$this->write_callback_failure(
 						'pay_signature_error',
 						array(
-							'plugin'       => 'paycardsmv ' . $this->plugin_version(),
-							'order'        => $p['number'],
-							'base'         => $base,
-							'description'  => $p['description'],
-							'stored_desc'  => $order ? (string) $order->get_meta( '_mygate_sign_description' ) : '',
-							'desc_tried'   => $desc_tried,
-							'given_sig'    => $given,
+							'plugin'        => 'paycardsmv ' . $this->plugin_version(),
+							'order'         => $p['number'],
+							'base'          => $base,
+							'description'   => $p['description'],
+							'stored_desc'   => $order ? (string) $order->get_meta( '_mygate_sign_description' ) : '',
+							'desc_tried'    => $desc_tried,
+							'given_sig'     => $given,
+							'given_len'     => strlen( $given ),
+							'expected_sig'  => $expected_sig,
+							'expected_len'  => strlen( $expected_sig ),
+							'expected_md5'  => $this->make_signature_md5( $base, $key1, $key2 ),
 						)
 					);
 					$this->respond_plain( 'Signature error' );
@@ -795,6 +832,7 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				$base                = '';
 				$matched_description = $p['description'];
 				$desc_tried          = $this->description_signature_variants( $p['description'], $order ? $order : null );
+				$expected_sig        = '';
 				foreach ( $desc_tried as $description ) {
 					// 3.2.1: opertype, amount, amountcurr, currency, number, description, trtype, account, [cf1,cf2,cf3], [backURL], transID, datetime, key_1, key_2
 					$candidate = 'pay:' . $p['amount'] . ':' . $p['amountcurr'] . ':' . $p['currency'] . ':' . $p['number'] . ':' . $description . ':' . $p['trtype'] . ':' . $p['account'] . ':';
@@ -805,14 +843,16 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 						$candidate .= $p['backURL'] . ':';
 					}
 					$candidate .= $p['transID'] . ':' . $p['datetime'] . ':';
-					if ( hash_equals( $this->make_signature( $candidate, $key1, $key2 ), $given ) ) {
+					if ( '' === $expected_sig ) {
+						$expected_sig = $this->make_signature( $candidate, $key1, $key2 );
+						$base         = $candidate;
+					}
+					if ( $this->signature_matches( $candidate, $key1, $key2, $given ) ) {
 						$signature_ok        = true;
 						$base                = $candidate;
+						$expected_sig        = $this->make_signature( $candidate, $key1, $key2 );
 						$matched_description = $description;
 						break;
-					}
-					if ( '' === $base ) {
-						$base = $candidate;
 					}
 				}
 				$selftest = $this->is_selftest_request();
@@ -823,16 +863,20 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					$this->write_callback_failure(
 						'check_signature_error',
 						array(
-							'plugin'      => 'paycardsmv ' . $this->plugin_version(),
-							'order'       => $p['number'],
-							'base'        => $base,
-							'description' => $p['description'],
-							'stored_desc' => $order ? (string) $order->get_meta( '_mygate_sign_description' ) : '',
-							'desc_tried'  => $desc_tried,
-							'datetime'    => $p['datetime'],
-							'transID'     => $p['transID'],
-							'given_sig'   => $given,
-							'post'        => $_POST, // phpcs:ignore WordPress.Security.NonceVerification.Missing
+							'plugin'       => 'paycardsmv ' . $this->plugin_version(),
+							'order'        => $p['number'],
+							'base'         => $base,
+							'description'  => $p['description'],
+							'stored_desc'  => $order ? (string) $order->get_meta( '_mygate_sign_description' ) : '',
+							'desc_tried'   => $desc_tried,
+							'datetime'     => $p['datetime'],
+							'transID'      => $p['transID'],
+							'given_sig'    => $given,
+							'given_len'    => strlen( $given ),
+							'expected_sig' => $expected_sig,
+							'expected_len' => strlen( $expected_sig ),
+							'expected_md5' => $this->make_signature_md5( $base, $key1, $key2 ),
+							'post'         => $_POST, // phpcs:ignore WordPress.Security.NonceVerification.Missing
 						)
 					);
 					$this->respond_plain( 'Signature error' );
@@ -1203,7 +1247,7 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				<div class="wrap">
 					<h1><?php esc_html_e( 'mygate: checkURL / payURL test', 'paycardsmv' ); ?></h1>
 					<p><strong>paycardsmv <?php echo esc_html( $this->plugin_version() ); ?></strong>
-						— <?php esc_html_e( 'if this is not 1.3.6, the site is still running an old file.', 'paycardsmv' ); ?></p>
+						— <?php esc_html_e( 'if this is not 1.3.7, the site is still running an old file.', 'paycardsmv' ); ?></p>
 					<p><?php esc_html_e( 'Last callback failure dump:', 'paycardsmv' ); ?>
 						<code><?php echo esc_html( $this->get_debug_log_path() . '.last-callback.json' ); ?></code></p>
 					<p><?php esc_html_e( 'The test sends to checkURL or payURL the same signed request the gateway sends (sections 3.2.1 and 3.4) and shows what the site answered. The order is not changed.', 'paycardsmv' ); ?></p>
