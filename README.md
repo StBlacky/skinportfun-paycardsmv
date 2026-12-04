@@ -1,6 +1,6 @@
 # paycardsmv — платёжный шлюз для skinportfun.com
 
-Плагин WooCommerce для оплаты картой и через СБП по APPEX Universal API (`payment/init`, HMAC-SHA256) на [skinportfun.com](https://skinportfun.com/). Мультивалюта KZT/EUR/USD/RUB.
+Плагин WooCommerce для оплаты картой и через СБП по APPEX Universal API (`payment/init`) на [skinportfun.com](https://skinportfun.com/). Мультивалюта KZT/EUR/USD/RUB. Подписи в этом кабинете — **MD5** (не HMAC-SHA256 из публичных примеров PDF).
 
 Корень репозитория — это и есть плагин: на сервере он лежит в `wp-content/plugins/paycardsmv/`, главный файл `paycardsmv.php`. Обновляется через [Git Updater](https://git-updater.com/).
 
