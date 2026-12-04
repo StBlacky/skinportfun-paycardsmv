@@ -37,6 +37,9 @@ paymentsvm.png
    - URL возврата: страница WordPress с шорткодами `[mygate_return_success]` и `[mygate_return_error]`.
 4. Способ оплаты (карта / СБП) выбирается на странице оформления заказа; СБП показывается только для RUB и при заполненных `account_SBP` и ключах SBP.
 5. Переводы: `languages/paycardsmv-ru_RU.po`, редактируются через Loco Translate.
-6. Диагностика: **WooCommerce → mygate: тест** (тест checkURL/payURL и лог). Лог пишется только при включённом «Режиме отладки».
+6. Диагностика: **WooCommerce → mygate: тест**
+   - **Probe payment/init + curl** — исходящий запрос на URL шлюза и готовая команда `curl` (заказ не меняется).
+   - Тест checkURL/payURL — входящие колбэки.
+   - Лог (`paycardsmv-debug.log`) пишется только при включённом «Режиме отладки»; перед каждым init пишется тег `init_request` с полем `curl`.
 
 Родственный плагин для prooqu.kz: [prooqu-paycardsmv](https://github.com/StBlacky/prooqu-paycardsmv).

@@ -3,7 +3,7 @@
   Plugin Name: visa/mc/ips payment woocommerce multicurrency GBP/EUR/USD/RUB
   Plugin URI: https://github.com/StBlacky/skinportfun-paycardsmv
   Description: APPEX / Universal API (payment/init, HMAC-SHA256).
-  Version: 1.3.1
+  Version: 1.3.2
   Author: StB
   Author URI:
   Text Domain: paycardsmv
@@ -218,6 +218,18 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 			/**
 			 * Form body with nested devicedata[...] keys, every value urlencoded once.
 			 */
+			/**
+			 * Rebuild the exact outbound POST as a copy-pasteable curl (secrets stay in --data).
+			 */
+			protected function build_curl_command( $url, array $headers, $body ) {
+				$parts = array( 'curl -v --max-time 45 --location-trusted --path-as-is -X POST ' . escapeshellarg( (string) $url ) );
+				foreach ( $headers as $name => $value ) {
+					$parts[] = '-H ' . escapeshellarg( $name . ': ' . $value );
+				}
+				$parts[] = '--data ' . escapeshellarg( (string) $body );
+				return implode( " \\\n  ", $parts );
+			}
+
 			protected function build_form_body( array $fields ) {
 				$pairs = array();
 				foreach ( $fields as $key => $value ) {
@@ -453,29 +465,39 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					$post['lang'] = 'en';
 				}
 
+				$body    = $this->build_form_body( $post );
+				$headers = array(
+					'Content-Type'    => 'application/x-www-form-urlencoded',
+					'Accept-Language' => $accept_language,
+					'User-Agent'      => $user_agent,
+				);
 				$details = array(
-					'order'      => $number,
-					'method'     => $pay_method,
-					'init_url'   => $init_url,
-					'amount'     => $amount . ' ' . $amountcurr,
-					'currency'   => $currency,
-					'account'    => $account,
-					'sign_base'  => $base . 'key_1:key_2',
+					'order'       => $number,
+					'method'      => $pay_method,
+					'init_url'    => $init_url,
+					'amount'      => $amount . ' ' . $amountcurr,
+					'currency'    => $currency,
+					'account'     => $account,
+					'sign_base'   => $base . 'key_1:key_2',
+					'body_bytes'  => strlen( $body ),
+					'server_ip'   => $this->get_client_ip(),
+					'curl'        => $this->build_curl_command( $init_url, $headers, $body ),
 				);
 
+				// Log before the call so timeouts still leave a reproducible curl in the file.
+				$this->write_debug_log( 'init_request', $details );
+
+				$started  = microtime( true );
 				$response = wp_remote_post(
 					$init_url,
 					array(
 						'timeout'     => 45,
 						'redirection' => 0,
-						'headers'     => array(
-							'Content-Type'    => 'application/x-www-form-urlencoded',
-							'Accept-Language' => $accept_language,
-							'User-Agent'      => $user_agent,
-						),
-						'body'        => $this->build_form_body( $post ),
+						'headers'     => $headers,
+						'body'        => $body,
 					)
 				);
+				$details['elapsed_ms'] = (int) round( ( microtime( true ) - $started ) * 1000 );
 
 				if ( is_wp_error( $response ) ) {
 					$details['transport_error'] = $response->get_error_message();
@@ -788,6 +810,153 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				return $result;
 			}
 
+			/**
+			 * Outbound probe: same POST as payment/init, but does not change the order.
+			 * Shows the exact curl the server would run (and the gateway response / timeout).
+			 */
+			public function run_init_probe( $order_id, $pay_method = 'card' ) {
+				$order = wc_get_order( $order_id );
+				if ( ! $order ) {
+					/* translators: %d: order number */
+					return array( 'error' => sprintf( __( 'Order #%d not found', 'paycardsmv' ), $order_id ) );
+				}
+
+				$email = $this->get_order_email( $order );
+				$phone = $this->get_order_phone( $order );
+				if ( ! $email || ! $phone ) {
+					return array( 'error' => __( 'Please enter billing email and phone — required for payment.', 'paycardsmv' ) );
+				}
+
+				$amountcurr = (string) $order->get_currency();
+				if ( 'sbp' === $pay_method ) {
+					$currency = (string) $this->get_option( 'mygate_paycurrency_SBP' );
+					$account  = (string) $this->get_option( 'mygate_account_SBP' );
+					$init_url = (string) $this->get_option( 'mygate_paymenturl_SBP' );
+					if ( '' === trim( $init_url ) ) {
+						$init_url = (string) $this->get_option( 'mygate_paymenturl' );
+					}
+				} else {
+					$pay_method = 'card';
+					$currency   = (string) $this->get_option( 'mygate_paycurrency' );
+					$account    = (string) $this->get_option( 'mygate_account_' . $amountcurr );
+					$init_url   = (string) $this->get_option( 'mygate_paymenturl' );
+				}
+				$init_url            = trim( $init_url );
+				list( $key1, $key2 ) = $this->get_secret_pair( $amountcurr, $currency );
+				if ( ! $init_url || ! $account || ! $key1 || ! $key2 ) {
+					return array( 'error' => __( 'Payment gateway is not configured', 'paycardsmv' ) );
+				}
+
+				$number      = $order->get_id() . '-PROBE' . time();
+				$amount      = number_format( (float) $order->get_total(), 2, '.', '' );
+				/* translators: %s: order number */
+				$description = urlencode( sprintf( __( 'Payment for order #%s', 'paycardsmv' ), $order->get_id() ) );
+				$trtype      = '1';
+
+				$ip_address      = $this->get_client_ip();
+				$user_agent      = $this->header_value( 'HTTP_USER_AGENT', 512, 'Mozilla/5.0' );
+				$accept_language = $this->header_value( 'HTTP_ACCEPT_LANGUAGE', 255, 'ru-RU,ru;q=0.9' );
+				$browser_accept  = $this->header_value( 'HTTP_ACCEPT', 255, 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' );
+				$browser_lang    = trim( (string) strtok( $accept_language, ',;' ) );
+
+				$base = $amount . ':' . $amountcurr . ':' . $currency . ':' . $number . ':' . $description . ':' . $trtype . ':' . $account . ':';
+				$post = array(
+					'amount'          => $amount,
+					'amountcurr'      => $amountcurr,
+					'currency'        => $currency,
+					'number'          => $number,
+					'description'     => $description,
+					'trtype'          => $trtype,
+					'account'         => $account,
+					'user_id'         => $this->get_payer_user_id( $order ),
+					'email'           => $email,
+					'phone'           => $phone,
+					'ip_address'      => $ip_address,
+					'user_agent'      => $user_agent,
+					'accept_language' => $accept_language,
+					'devicedata'      => array(
+						'browserAcceptHeader'      => $browser_accept,
+						'browserIP'                => $ip_address,
+						'browserJavaEnabled'       => 'false',
+						'browserJavascriptEnabled' => 'true',
+						'browserLanguage'          => $browser_lang ? $browser_lang : 'ru',
+						'browserColorDepth'        => '24',
+						'browserScreenHeight'      => '1080',
+						'browserScreenWidth'       => '1920',
+						'browserTZ'                => '-300',
+						'browserTZName'            => 'Asia/Almaty',
+						'browserUserAgent'         => $user_agent,
+						'challengeWindowSize'      => '05',
+						'challengeWindowWidth'     => '1920',
+						'challengeWindowHeight'    => '1080',
+					),
+					'signature'       => $this->make_signature( $base, $key1, $key2 ),
+				);
+				if ( 0 !== strpos( determine_locale(), 'ru' ) ) {
+					$post['lang'] = 'en';
+				}
+
+				$body    = $this->build_form_body( $post );
+				$headers = array(
+					'Content-Type'    => 'application/x-www-form-urlencoded',
+					'Accept-Language' => $accept_language,
+					'User-Agent'      => $user_agent,
+				);
+				$curl    = $this->build_curl_command( $init_url, $headers, $body );
+
+				$result = array(
+					'kind'       => 'init',
+					'url'        => $init_url,
+					'method'     => $pay_method,
+					'fields'     => $post,
+					'base'       => $base . 'key_1:key_2',
+					'expected'   => 'JSON status=wait + redirect_url',
+					'curl'       => $curl,
+					'body_bytes' => strlen( $body ),
+				);
+
+				$this->write_debug_log( 'init_probe_request', $result );
+
+				$started  = microtime( true );
+				$response = wp_remote_post(
+					$init_url,
+					array(
+						'timeout'     => 45,
+						'redirection' => 0,
+						'headers'     => $headers,
+						'body'        => $body,
+					)
+				);
+				$result['elapsed_ms'] = (int) round( ( microtime( true ) - $started ) * 1000 );
+
+				if ( is_wp_error( $response ) ) {
+					$result['error']     = $response->get_error_message();
+					$result['pass']      = false;
+					$result['http_code'] = 0;
+					$result['body']      = '';
+					$result['body_length'] = 0;
+					$result['body_hex']  = '';
+					$result['location']  = '';
+					$result['content_type'] = '';
+					$result['signature_header'] = '';
+					$this->write_debug_log( 'init_probe_transport_error', $result );
+					return $result;
+				}
+
+				$raw = (string) wp_remote_retrieve_body( $response );
+				$result['http_code']        = (int) wp_remote_retrieve_response_code( $response );
+				$result['location']         = $this->response_header( $response, 'location' );
+				$result['content_type']     = $this->response_header( $response, 'content-type' );
+				$result['signature_header'] = '';
+				$result['body']             = $raw;
+				$result['body_length']      = strlen( $raw );
+				$result['body_hex']         = bin2hex( substr( $raw, 0, 64 ) );
+				$data                       = json_decode( $raw, true );
+				$result['pass']             = is_array( $data ) && isset( $data['status'] ) && 'wait' === strtolower( (string) $data['status'] ) && ! empty( $data['redirect_url'] );
+				$this->write_debug_log( 'init_probe_response', $result );
+				return $result;
+			}
+
 			protected function describe_selftest( array $r ) {
 				if ( ! empty( $r['error'] ) ) {
 					return array( $r['error'] );
@@ -836,6 +1005,9 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					$order_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
 					if ( 'clear_log' === $action ) {
 						@file_put_contents( $log_path, '' );
+					} elseif ( 'init' === $action ) {
+						$pay_method = isset( $_POST['pay_method'] ) ? sanitize_key( wp_unslash( $_POST['pay_method'] ) ) : 'card';
+						$result     = $this->run_init_probe( $order_id, $pay_method );
 					} elseif ( in_array( $action, array( 'check', 'pay' ), true ) ) {
 						$result = $this->run_selftest( $action, $order_id );
 					}
@@ -873,12 +1045,23 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				<div class="wrap">
 					<h1><?php esc_html_e( 'mygate: checkURL / payURL test', 'paycardsmv' ); ?></h1>
 					<p><?php esc_html_e( 'The test sends to checkURL or payURL the same signed request the gateway sends (sections 3.2.1 and 3.4) and shows what the site answered. The order is not changed.', 'paycardsmv' ); ?></p>
-					<p>checkURL: <code><?php echo esc_html( home_url( '/wc-api/' . $this->id . '_check' ) ); ?></code><br>payURL: <code><?php echo esc_html( home_url( '/wc-api/' . $this->id . '_pay' ) ); ?></code></p>
+					<p>checkURL: <code><?php echo esc_html( home_url( '/wc-api/' . $this->id . '_check' ) ); ?></code><br>
+						payURL: <code><?php echo esc_html( home_url( '/wc-api/' . $this->id . '_pay' ) ); ?></code><br>
+						payment/init (card): <code><?php echo esc_html( (string) $this->get_option( 'mygate_paymenturl' ) ); ?></code><br>
+						payment/init (SBP): <code><?php echo esc_html( (string) $this->get_option( 'mygate_paymenturl_SBP' ) ); ?></code></p>
 					<form method="post">
 						<?php wp_nonce_field( 'mygate_selftest' ); ?>
-						<p><label><?php esc_html_e( 'Order number:', 'paycardsmv' ); ?> <input type="number" min="1" name="order_id" value="<?php echo esc_attr( $order_id ? $order_id : '' ); ?>"></label></p>
+						<p><label><?php esc_html_e( 'Order number:', 'paycardsmv' ); ?> <input type="number" min="1" name="order_id" value="<?php echo esc_attr( $order_id ? $order_id : '' ); ?>"></label>
+							<label style="margin-left:12px;"><?php esc_html_e( 'Pay method:', 'paycardsmv' ); ?>
+								<select name="pay_method">
+									<option value="card">card</option>
+									<option value="sbp">sbp</option>
+								</select>
+							</label>
+						</p>
 						<p>
-							<button type="submit" name="mygate_selftest_action" value="check" class="button button-primary"><?php esc_html_e( 'Test checkURL', 'paycardsmv' ); ?></button>
+							<button type="submit" name="mygate_selftest_action" value="init" class="button button-primary"><?php esc_html_e( 'Probe payment/init + curl', 'paycardsmv' ); ?></button>
+							<button type="submit" name="mygate_selftest_action" value="check" class="button"><?php esc_html_e( 'Test checkURL', 'paycardsmv' ); ?></button>
 							<button type="submit" name="mygate_selftest_action" value="pay" class="button"><?php esc_html_e( 'Test payURL', 'paycardsmv' ); ?></button>
 							<button type="submit" name="mygate_selftest_action" value="clear_log" class="button"><?php esc_html_e( 'Clear log', 'paycardsmv' ); ?></button>
 						</p>
@@ -886,8 +1069,14 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 
 					<?php if ( is_array( $result ) ) : ?>
 						<?php
-						$problems = $this->describe_selftest( $result );
-						$ok       = ! empty( $result['pass'] ) && ! $problems;
+						$is_init  = isset( $result['kind'] ) && 'init' === $result['kind'];
+						$problems = $is_init ? array() : $this->describe_selftest( $result );
+						if ( $is_init && ! empty( $result['error'] ) ) {
+							$problems[] = $result['error'];
+						} elseif ( $is_init && empty( $result['pass'] ) ) {
+							$problems[] = __( 'Gateway did not return status=wait with redirect_url (see answer below).', 'paycardsmv' );
+						}
+						$ok = $is_init ? ( ! empty( $result['pass'] ) && empty( $result['error'] ) ) : ( ! empty( $result['pass'] ) && ! $problems );
 						?>
 						<div class="notice <?php echo $ok ? 'notice-success' : 'notice-error'; ?>" style="padding:12px;">
 							<p><strong><?php echo $ok ? esc_html__( 'Passed: the site answered as the protocol requires.', 'paycardsmv' ) : esc_html__( 'Failed.', 'paycardsmv' ); ?></strong></p>
@@ -899,6 +1088,9 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 							<table class="widefat striped" style="max-width:1000px;">
 								<tbody>
 									<tr><th><?php esc_html_e( 'URL', 'paycardsmv' ); ?></th><td><code><?php echo esc_html( $result['url'] ); ?></code></td></tr>
+									<?php if ( ! empty( $result['curl'] ) ) : ?>
+										<tr><th>curl</th><td><pre style="white-space:pre-wrap;margin:0;"><?php echo esc_html( $result['curl'] ); ?></pre></td></tr>
+									<?php endif; ?>
 									<tr><th><?php esc_html_e( 'Sent', 'paycardsmv' ); ?></th><td><pre style="white-space:pre-wrap;margin:0;"><?php echo esc_html( print_r( $result['fields'], true ) ); ?></pre></td></tr>
 									<tr><th><?php esc_html_e( 'Signature string', 'paycardsmv' ); ?></th><td><code><?php echo esc_html( $result['base'] ); ?></code></td></tr>
 									<tr><th><?php esc_html_e( 'Expected answer', 'paycardsmv' ); ?></th><td><code><?php echo esc_html( $result['expected'] ); ?></code></td></tr>
@@ -906,7 +1098,9 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 										<tr><th><?php esc_html_e( 'HTTP code', 'paycardsmv' ); ?></th><td><?php echo esc_html( (string) $result['http_code'] ); ?></td></tr>
 										<tr><th>Location</th><td><?php echo esc_html( $result['location'] ); ?></td></tr>
 										<tr><th>Content-Type</th><td><?php echo esc_html( $result['content_type'] ); ?></td></tr>
-										<tr><th><?php esc_html_e( 'Signature in the handler', 'paycardsmv' ); ?></th><td><?php echo esc_html( $result['signature_header'] ? $result['signature_header'] : '—' ); ?></td></tr>
+										<?php if ( ! $is_init ) : ?>
+											<tr><th><?php esc_html_e( 'Signature in the handler', 'paycardsmv' ); ?></th><td><?php echo esc_html( $result['signature_header'] ? $result['signature_header'] : '—' ); ?></td></tr>
+										<?php endif; ?>
 										<tr><th>
 											<?php
 											/* translators: %d: number of bytes */
@@ -915,7 +1109,7 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 										</th><td><pre style="white-space:pre-wrap;margin:0;"><?php echo esc_html( substr( $result['body'], 0, 2000 ) ); ?></pre></td></tr>
 										<tr><th><?php esc_html_e( 'Answer in hex (64 bytes)', 'paycardsmv' ); ?></th><td><code><?php echo esc_html( $result['body_hex'] ); ?></code></td></tr>
 									<?php endif; ?>
-									<tr><th><?php esc_html_e( 'Time', 'paycardsmv' ); ?></th><td><?php echo esc_html( $result['elapsed_ms'] . ' ms' ); ?></td></tr>
+									<tr><th><?php esc_html_e( 'Time', 'paycardsmv' ); ?></th><td><?php echo esc_html( ( isset( $result['elapsed_ms'] ) ? $result['elapsed_ms'] : '—' ) . ' ms' ); ?></td></tr>
 								</tbody>
 							</table>
 						<?php endif; ?>
