@@ -3,7 +3,7 @@
   Plugin Name: visa/mc/ips payment woocommerce multicurrency GBP/EUR/USD/RUB
   Plugin URI: https://github.com/StBlacky/skinportfun-paycardsmv
   Description: APPEX / Universal API (payment/init, HMAC-SHA256).
-  Version: 1.3.5
+  Version: 1.3.6
   Author: StB
   Author URI:
   Text Domain: paycardsmv
@@ -167,27 +167,40 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 			 * Plugin version from the file header (proves which build is loaded on the site).
 			 */
 			protected function plugin_version() {
-				return '1.3.5';
+				return '1.3.6';
 			}
 
 			/**
 			 * Description is signed urlencoded in Universal API, but PHP application/x-www-form-urlencoded
 			 * decoding turns "+" into space. Gateway may still have signed the urlencoded form
-			 * (e.g. Payment+for+order+%2351837). Try compatible variants when verifying callbacks.
+			 * (e.g. Payment+for+order+%2351837). Prefer the exact string we signed at init (order meta).
 			 *
+			 * @param string      $description Description from the gateway callback POST.
+			 * @param WC_Order|null $order      Order if known (to read _mygate_sign_description).
 			 * @return string[]
 			 */
-			protected function description_signature_variants( $description ) {
+			protected function description_signature_variants( $description, $order = null ) {
 				$description = (string) $description;
 				$plain       = urldecode( str_replace( '+', ' ', $description ) );
-				$variants    = array(
-					$description,
-					urlencode( $plain ),
-					rawurlencode( $plain ),
-					$plain,
-					str_replace( ' ', '+', $plain ),
+				$variants    = array();
+				if ( $order ) {
+					$stored = (string) $order->get_meta( '_mygate_sign_description' );
+					if ( '' !== $stored ) {
+						$variants[] = $stored;
+					}
+				}
+				$variants = array_merge(
+					$variants,
+					array(
+						$description,
+						urlencode( $plain ),
+						rawurlencode( $plain ),
+						$plain,
+						str_replace( ' ', '+', $plain ),
+						urlencode( urlencode( $plain ) ),
+					)
 				);
-				$out         = array();
+				$out = array();
 				foreach ( $variants as $variant ) {
 					if ( '' === $variant ) {
 						continue;
@@ -195,6 +208,25 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					$out[ $variant ] = $variant;
 				}
 				return array_values( $out );
+			}
+
+			/**
+			 * Always persist the last check/pay signature failure (even when debug is off).
+			 */
+			protected function write_callback_failure( $tag, array $data ) {
+				$this->write_debug_log( $tag, $data );
+				$path = $this->get_debug_log_path() . '.last-callback.json';
+				@file_put_contents(
+					$path,
+					wp_json_encode(
+						array(
+							'time' => gmdate( 'c' ),
+							'tag'  => $tag,
+							'data' => $data,
+						),
+						JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT
+					)
+				);
 			}
 
 			protected function parse_gateway_html_error( $raw ) {
@@ -214,8 +246,12 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				while ( ob_get_level() > 0 ) {
 					ob_end_clean();
 				}
-				status_header( 200 );
-				header( 'Content-Type: text/plain; charset=UTF-8' );
+				if ( ! headers_sent() ) {
+					status_header( 200 );
+					header( 'Content-Type: text/plain; charset=UTF-8' );
+					header( 'Cache-Control: no-store, no-cache, must-revalidate' );
+					header( 'X-Robots-Tag: noindex' );
+				}
 				echo (string) $text;
 				exit;
 			}
@@ -529,6 +565,12 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					'curl'       => $this->build_curl_command( $init_url, $headers, $body ),
 				);
 
+				// Gateway calls checkURL during this POST — store the signed description first.
+				$order->update_meta_data( '_mygate_sign_description', $description );
+				$order->update_meta_data( '_mygate_attempt', $attempt );
+				$order->update_meta_data( '_mygate_init_number', $number );
+				$order->save();
+
 				$this->write_debug_log( 'init_request', $details );
 
 				$started  = microtime( true );
@@ -562,7 +604,6 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 
 				$status = strtolower( trim( (string) ( $data['status'] ?? '' ) ) );
 				if ( 'wait' === $status && ! empty( $data['redirect_url'] ) && preg_match( '#^https://#i', $data['redirect_url'] ) ) {
-					$order->update_meta_data( '_mygate_attempt', $attempt );
 					if ( ! empty( $data['transID'] ) ) {
 						$order->update_meta_data( '_transID', sanitize_text_field( $data['transID'] ) );
 					}
@@ -634,6 +675,12 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 			public function paid_order() {
 				$this->log_incoming( 'pay_enter' );
 
+				// checkURL/payURL sometimes swapped in the cabinet — route by payload.
+				if ( isset( $_POST['opertype'] ) && ! isset( $_POST['payamount'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+					$this->write_debug_log( 'pay_url_got_check_request', array( 'order' => $this->post_value( 'number' ) ) );
+					$this->check_order();
+				}
+
 				if ( '' === $this->post_value( 'number' ) || '' === $this->post_value( 'transID' ) || '' === $this->post_value( 'payamount' ) ) {
 					$this->respond_plain( 'Unknown request for pay' );
 				}
@@ -643,12 +690,14 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					$p[ $key ] = $this->post_value( $key );
 				}
 
+				$order = wc_get_order( $this->order_id_from_number( $p['number'] ) );
 				list( $key1, $key2 ) = $this->get_secret_pair( $p['amountcurr'], $p['currency'] );
 				$given               = strtoupper( $p['signature'] );
 				$signature_ok        = false;
 				$base                = '';
 				$matched_description = $p['description'];
-				foreach ( $this->description_signature_variants( $p['description'] ) as $description ) {
+				$desc_tried          = $this->description_signature_variants( $p['description'], $order ? $order : null );
+				foreach ( $desc_tried as $description ) {
 					$candidate = $p['amount'] . ':' . $p['amountcurr'] . ':' . $p['currency'] . ':' . $p['number'] . ':' . $description . ':' . $p['trtype'] . ':'
 						. $p['payamount'] . ':' . $p['percentplus'] . ':' . $p['percentminus'] . ':' . $p['account'] . ':';
 					if ( '' !== $p['backURL'] ) {
@@ -673,22 +722,24 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					header( 'X-Mygate-Signature: ' . ( $signature_ok ? 'ok' : 'fail' ) );
 				}
 				if ( ! $signature_ok ) {
-					$this->write_debug_log(
+					$this->write_callback_failure(
 						'pay_signature_error',
 						array(
+							'plugin'       => 'paycardsmv ' . $this->plugin_version(),
 							'order'        => $p['number'],
 							'base'         => $base,
 							'description'  => $p['description'],
-							'desc_tried'   => $this->description_signature_variants( $p['description'] ),
+							'stored_desc'  => $order ? (string) $order->get_meta( '_mygate_sign_description' ) : '',
+							'desc_tried'   => $desc_tried,
+							'given_sig'    => $given,
 						)
 					);
 					$this->respond_plain( 'Signature error' );
 				}
 				$p['description'] = $matched_description;
 
-				$order = wc_get_order( $this->order_id_from_number( $p['number'] ) );
 				if ( ! $order ) {
-					$this->write_debug_log( 'pay_order_missing', array( 'order' => $p['number'] ) );
+					$this->write_callback_failure( 'pay_order_missing', array( 'order' => $p['number'] ) );
 					$this->respond_plain( 'Error. Order number=' . $p['number'] . ' not found' );
 				}
 				if ( $selftest ) {
@@ -697,10 +748,11 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 
 				$saved_trans_id = (string) $order->get_meta( '_transID' );
 				if ( $p['transID'] !== $saved_trans_id ) {
-					$this->write_debug_log( 'pay_transid_mismatch', array( 'order' => $p['number'], 'saved' => $saved_trans_id, 'given' => $p['transID'] ) );
+					$this->write_callback_failure( 'pay_transid_mismatch', array( 'order' => $p['number'], 'saved' => $saved_trans_id, 'given' => $p['transID'] ) );
 					$this->respond_plain( 'Error. Previously set transID=' . $saved_trans_id . ' got ' . $p['transID'] );
 				}
 
+				ob_start();
 				if ( ! $order->is_paid() ) {
 					$order->update_meta_data( 'Paid_amount', $p['payamount'] );
 					$order->update_status( 'completed', __( 'Order completed', 'woocommerce' ) );
@@ -710,6 +762,7 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					}
 					$order->save();
 				}
+				ob_end_clean();
 				$this->write_debug_log( 'pay_ok', array( 'order' => $p['number'] ) );
 				$this->respond_plain( 'OK' );
 			}
@@ -720,6 +773,12 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 			public function check_order() {
 				$this->log_incoming( 'check_enter' );
 
+				// checkURL/payURL sometimes swapped in the cabinet — route by payload.
+				if ( ! isset( $_POST['opertype'] ) && isset( $_POST['payamount'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+					$this->write_debug_log( 'check_url_got_pay_request', array( 'order' => $this->post_value( 'number' ) ) );
+					$this->paid_order();
+				}
+
 				if ( 'pay' !== $this->post_value( 'opertype' ) || '' === $this->post_value( 'number' ) || '' === $this->post_value( 'transID' ) || '' === $this->post_value( 'datetime' ) ) {
 					$this->respond_plain( 'Unknown request for check' );
 				}
@@ -729,12 +788,14 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					$p[ $key ] = $this->post_value( $key );
 				}
 
+				$order = wc_get_order( $this->order_id_from_number( $p['number'] ) );
 				list( $key1, $key2 ) = $this->get_secret_pair( $p['amountcurr'], $p['currency'] );
 				$given               = strtoupper( $p['signature'] );
 				$signature_ok        = false;
 				$base                = '';
 				$matched_description = $p['description'];
-				foreach ( $this->description_signature_variants( $p['description'] ) as $description ) {
+				$desc_tried          = $this->description_signature_variants( $p['description'], $order ? $order : null );
+				foreach ( $desc_tried as $description ) {
 					// 3.2.1: opertype, amount, amountcurr, currency, number, description, trtype, account, [cf1,cf2,cf3], [backURL], transID, datetime, key_1, key_2
 					$candidate = 'pay:' . $p['amount'] . ':' . $p['amountcurr'] . ':' . $p['currency'] . ':' . $p['number'] . ':' . $description . ':' . $p['trtype'] . ':' . $p['account'] . ':';
 					if ( '' !== $p['cf1'] || '' !== $p['cf2'] || '' !== $p['cf3'] ) {
@@ -759,34 +820,39 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 					header( 'X-Mygate-Signature: ' . ( $signature_ok ? 'ok' : 'fail' ) );
 				}
 				if ( ! $signature_ok ) {
-					$this->write_debug_log(
+					$this->write_callback_failure(
 						'check_signature_error',
 						array(
+							'plugin'      => 'paycardsmv ' . $this->plugin_version(),
 							'order'       => $p['number'],
 							'base'        => $base,
 							'description' => $p['description'],
-							'desc_tried'  => $this->description_signature_variants( $p['description'] ),
+							'stored_desc' => $order ? (string) $order->get_meta( '_mygate_sign_description' ) : '',
+							'desc_tried'  => $desc_tried,
 							'datetime'    => $p['datetime'],
 							'transID'     => $p['transID'],
+							'given_sig'   => $given,
+							'post'        => $_POST, // phpcs:ignore WordPress.Security.NonceVerification.Missing
 						)
 					);
 					$this->respond_plain( 'Signature error' );
 				}
 				$p['description'] = $matched_description;
 
-				$order = wc_get_order( $this->order_id_from_number( $p['number'] ) );
 				if ( ! $order ) {
-					$this->write_debug_log( 'check_order_missing', array( 'order' => $p['number'] ) );
+					$this->write_callback_failure( 'check_order_missing', array( 'order' => $p['number'] ) );
 					$this->respond_plain( 'Error. Order number=' . $p['number'] . ' not found' );
 				}
 				if ( $selftest ) {
 					$this->respond_plain( $p['transID'] );
 				}
 
+				ob_start();
 				$order->update_meta_data( '_transID', $p['transID'] );
 				$order->update_meta_data( '_payment_date', $p['datetime'] );
 				$order->update_status( 'pending', __( 'Order directed to payment gateway', 'paycardsmv' ) );
 				$order->save();
+				ob_end_clean();
 				$this->write_debug_log( 'check_ok', array( 'order' => $p['number'], 'transID' => $p['transID'] ) );
 				$this->respond_plain( $p['transID'] );
 			}
@@ -1137,7 +1203,9 @@ if ( ! class_exists( 'WC_MYGATEWAY' ) ) {
 				<div class="wrap">
 					<h1><?php esc_html_e( 'mygate: checkURL / payURL test', 'paycardsmv' ); ?></h1>
 					<p><strong>paycardsmv <?php echo esc_html( $this->plugin_version() ); ?></strong>
-						— <?php esc_html_e( 'if this is not 1.3.5, the site is still running an old file.', 'paycardsmv' ); ?></p>
+						— <?php esc_html_e( 'if this is not 1.3.6, the site is still running an old file.', 'paycardsmv' ); ?></p>
+					<p><?php esc_html_e( 'Last callback failure dump:', 'paycardsmv' ); ?>
+						<code><?php echo esc_html( $this->get_debug_log_path() . '.last-callback.json' ); ?></code></p>
 					<p><?php esc_html_e( 'The test sends to checkURL or payURL the same signed request the gateway sends (sections 3.2.1 and 3.4) and shows what the site answered. The order is not changed.', 'paycardsmv' ); ?></p>
 					<p>checkURL: <code><?php echo esc_html( home_url( '/wc-api/' . $this->id . '_check' ) ); ?></code><br>
 						payURL: <code><?php echo esc_html( home_url( '/wc-api/' . $this->id . '_pay' ) ); ?></code><br>
