@@ -1,0 +1,56 @@
+name: Release
+
+# Git Updater installs the newest tag, and the tag must equal the plugin's Version header.
+# Every push to main with a new Version gets a matching tag and a release with paycardsmv.zip
+# (top folder "paycardsmv/") for first installs and manual rollbacks.
+
+on:
+  push:
+    branches: [main]
+    paths: [paycardsmv.php]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read plugin version
+        id: version
+        run: |
+          version=$(sed -n 's/^[[:space:]]*Version:[[:space:]]*\([^[:space:]]*\).*/\1/p' paycardsmv.php | head -n 1)
+          if [ -z "$version" ]; then
+            echo "Version header not found in paycardsmv.php" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Lint PHP
+        if: steps.version.outputs.exists == 'false'
+        run: php -l paycardsmv.php
+
+      - name: Build paycardsmv.zip
+        if: steps.version.outputs.exists == 'false'
+        run: git archive --format=zip --prefix=paycardsmv/ -o paycardsmv.zip HEAD
+
+      - name: Create tag and release
+        if: steps.version.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$VERSION" paycardsmv.zip \
+            --target "$GITHUB_SHA" \
+            --title "paycardsmv $VERSION" \
+            --notes "Install: Plugins → Add New → Upload Plugin → paycardsmv.zip → Replace current with uploaded."

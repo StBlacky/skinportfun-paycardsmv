@@ -1,0 +1,29 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Archives and local dumps
+*.7z
+*.zip
+*.tar
+*.tar.gz
+*.sql
+*.sql.gz
+
+# Secrets and license keys — keep out of git
+**/purchase-code.txt
+**/*purchase*code*
+.env
+.env.*
+!.env.example
+wp-config.php
+**/wp-config.php
+
+# WordPress runtime (if ever copied here)
+wp-content/uploads/
+wp-content/cache/
+node_modules/
+vendor/

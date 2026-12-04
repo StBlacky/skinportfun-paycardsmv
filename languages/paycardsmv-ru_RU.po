@@ -1,0 +1,277 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: paycardsmv 1.3.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-11-30 08:00+0000\n"
+"PO-Revision-Date: 2026-11-30 08:00+0000\n"
+"Last-Translator: \n"
+"Language-Team: Russian\n"
+"Language: ru_RU\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+"X-Domain: paycardsmv\n"
+
+msgid "Universal API: set payment URL to …/api/payment/init. Signatures use HMAC-SHA256. Email and phone are taken from the WooCommerce order (required by the gateway)."
+msgstr "Universal API: укажите адрес оплаты …/api/payment/init. Подписи — HMAC-SHA256. Email и телефон берутся из заказа WooCommerce (шлюз требует их обязательно)."
+
+msgid "URL of check payment page"
+msgstr "Адрес подтверждения платежа"
+
+msgid "URL of payment confirmation page"
+msgstr "Адрес уведомления об оплате"
+
+msgid "Please place 2 shortcodes on the return page (backURL):"
+msgstr "Разместите 2 шорткода на странице возврата (backURL):"
+
+msgid "Test checkURL / payURL and debug log"
+msgstr "Тест checkURL / payURL и лог"
+
+msgid "Is set by payment gateway"
+msgstr "Выдаётся платёжным шлюзом"
+
+msgid "Payment method's name displayed on checkout pages"
+msgstr "Название способа оплаты на странице оформления заказа"
+
+msgid "Description of payment method displayed to customer"
+msgstr "Описание способа оплаты для покупателя"
+
+msgid "URL of card payment gateway"
+msgstr "Адрес шлюза для оплаты картой"
+
+msgid "URL of (gateway)/api/payment/init for payment by card"
+msgstr "Адрес (шлюз)/api/payment/init для оплаты картой"
+
+msgid "URL of SBP payment gateway"
+msgstr "Адрес шлюза для оплаты через СБП"
+
+msgid "URL of (gateway)/api/payment/init for payment by SBP (optional; falls back to card URL)"
+msgstr "Адрес (шлюз)/api/payment/init для оплаты через СБП (необязательно; если пусто — используется адрес для карт)"
+
+msgid "Payment method by card"
+msgstr "Платёжное средство для карт"
+
+msgid "Payment method by SBP"
+msgstr "Платёжное средство для СБП"
+
+#. translators: %s: currency code or SBP
+msgid "Account of store %s"
+msgstr "Аккаунт магазина %s"
+
+msgid "Update order state after payment"
+msgstr "Обновлять заказ после оплаты"
+
+msgid "Items count in store and order state will be updated automatically"
+msgstr "Остатки товаров и статус заказа будут обновляться автоматически"
+
+msgid "Debug mode"
+msgstr "Режим отладки"
+
+msgid "Write debug log and show request details when payment fails"
+msgstr "Писать лог и показывать подробности запроса при ошибке оплаты"
+
+msgid "Turn on only while troubleshooting."
+msgstr "Включайте только на время поиска проблем."
+
+msgid "Bank card VISA / MasterCard"
+msgstr "Банковская карта VISA / MasterCard"
+
+msgid "SBP (Faster Payments System)"
+msgstr "СБП (Система быстрых платежей)"
+
+msgid "Order not found"
+msgstr "Заказ не найден"
+
+msgid "This order is already paid"
+msgstr "Этот заказ уже оплачен"
+
+msgid "Please enter billing email and phone — required for payment."
+msgstr "Укажите email и телефон — они обязательны для оплаты."
+
+msgid "Payment gateway is not configured"
+msgstr "Платёжный шлюз не настроен"
+
+#. translators: %s: order number
+msgid "Payment for order #%s"
+msgstr "Оплата заказа №%s"
+
+msgid "Payment gateway connection error"
+msgstr "Ошибка соединения с платёжным шлюзом"
+
+msgid "Payment gateway returned an invalid response"
+msgstr "Платёжный шлюз вернул некорректный ответ"
+
+msgid "Order directed to payment gateway"
+msgstr "Заказ направлен в платёжный шлюз"
+
+msgid "Payment init failed"
+msgstr "Не удалось начать оплату"
+
+msgid "Invalid order"
+msgstr "Неверный заказ"
+
+msgid "To make a payment, please choose a payment method"
+msgstr "Чтобы оплатить заказ, выберите способ оплаты"
+
+msgid "Don't pay & return to cart"
+msgstr "Отказаться от оплаты и вернуться в корзину"
+
+#. translators: %d: order number
+msgid "Order #%d not found"
+msgstr "Заказ №%d не найден"
+
+#. translators: %s: currency code
+msgid "Account and keys for %s are not filled in the settings"
+msgstr "В настройках не заполнены аккаунт и ключи для %s"
+
+#. translators: %s: error message
+msgid "The request did not reach the site: %s"
+msgstr "Запрос не дошёл до сайта: %s"
+
+#. translators: 1: HTTP code, 2: redirect target
+msgid "The site answered with a redirect (HTTP %1$d) to %2$s. The answer must be HTTP 200 with a body."
+msgstr "Сайт ответил переадресацией (HTTP %1$d) на %2$s. Ответ должен быть сразу HTTP 200 с телом."
+
+#. translators: %d: HTTP code
+msgid "The site answered HTTP %d instead of 200."
+msgstr "Сайт ответил HTTP %d вместо 200."
+
+msgid "The answer is right, but has extra characters around it (space, line break or BOM), see hex."
+msgstr "Ответ правильный, но вокруг него лишние символы (пробел, перевод строки или BOM) — см. hex."
+
+#. translators: %s: expected answer
+msgid "The answer is HTML instead of \"%s\"."
+msgstr "В ответе HTML вместо «%s»."
+
+msgid "Empty answer."
+msgstr "Пустой ответ."
+
+#. translators: 1: actual answer, 2: expected answer
+msgid "The answer is \"%1$s\" instead of \"%2$s\"."
+msgstr "Ответ «%1$s» вместо «%2$s»."
+
+msgid "The signature did not match in the handler."
+msgstr "Подпись не сошлась в обработчике."
+
+msgid "The handler did not recognise the test request: the plugin on the site may be outdated or the request did not reach the plugin."
+msgstr "Обработчик не опознал тестовый запрос: на сайте может стоять старая версия плагина, или запрос не попал в плагин."
+
+msgid "yes"
+msgstr "да"
+
+msgid "no"
+msgstr "нет"
+
+msgid "mygate: checkURL / payURL test"
+msgstr "mygate: тест checkURL / payURL"
+
+msgid "The test sends to checkURL or payURL the same signed request the gateway sends (sections 3.2.1 and 3.4) and shows what the site answered. The order is not changed."
+msgstr "Тест отправляет на checkURL или payURL такой же подписанный запрос, какой шлёт шлюз (п. 3.2.1 и 3.4 протокола), и показывает, что ответил сайт. Заказ при этом не меняется."
+
+msgid "Order number:"
+msgstr "Номер заказа:"
+
+msgid "Test checkURL"
+msgstr "Тест checkURL"
+
+msgid "Test payURL"
+msgstr "Тест payURL"
+
+msgid "Clear log"
+msgstr "Очистить лог"
+
+msgid "Passed: the site answered as the protocol requires."
+msgstr "Пройден: сайт ответил так, как требует протокол."
+
+msgid "Failed."
+msgstr "Не пройден."
+
+msgid "URL"
+msgstr "Адрес"
+
+msgid "Sent"
+msgstr "Отправлено"
+
+msgid "Signature string"
+msgstr "Строка подписи"
+
+msgid "Expected answer"
+msgstr "Ожидаемый ответ"
+
+msgid "HTTP code"
+msgstr "HTTP-код"
+
+msgid "Signature in the handler"
+msgstr "Подпись в обработчике"
+
+#. translators: %d: number of bytes
+msgid "Answer (%d bytes)"
+msgstr "Ответ (%d байт)"
+
+msgid "Answer in hex (64 bytes)"
+msgstr "Ответ в hex (64 байта)"
+
+msgid "Time"
+msgstr "Время"
+
+msgid "Debug log"
+msgstr "Лог отладки"
+
+msgid "Debug mode is off, new entries are not written. Turn it on in the mygate settings."
+msgstr "Режим отладки выключен, новые записи не пишутся. Включите его в настройках mygate."
+
+msgid "File:"
+msgstr "Файл:"
+
+msgid "Exists:"
+msgstr "Существует:"
+
+msgid "writable:"
+msgstr "запись возможна:"
+
+msgid "No entries."
+msgstr "Записей нет."
+
+msgid "mygate: test"
+msgstr "mygate: тест"
+
+msgid "The mygate payment gateway is not loaded."
+msgstr "Платёжный шлюз mygate не загружен."
+
+msgid "We could not find this payment. If money was charged, please contact us and quote the order number."
+msgstr "Мы не нашли этот платёж. Если деньги были списаны, свяжитесь с нами и укажите номер заказа."
+
+#. translators: %s: order number
+msgid "Payment for order #%s is being processed. Course access will open as soon as the payment is confirmed — refresh this page in a minute."
+msgstr "Оплата заказа №%s обрабатывается. Доступ к курсу откроется сразу после подтверждения платежа — обновите страницу через минуту."
+
+#. translators: %s: order number
+msgid "Payment received. Order #%s is paid, thank you!"
+msgstr "Оплата получена. Заказ №%s оплачен, спасибо!"
+
+msgid "Amount:"
+msgstr "Сумма:"
+
+msgid "Your course:"
+msgid_plural "Your courses:"
+msgstr[0] "Ваш курс:"
+msgstr[1] "Ваши курсы:"
+msgstr[2] "Ваши курсы:"
+
+msgid "Go to my courses"
+msgstr "Перейти к моим курсам"
+
+#. translators: 1: error code, 2: error text
+msgid "Payment gateway error %1$s: %2$s"
+msgstr "Ошибка платёжного шлюза %1$s: %2$s"
+
+#. translators: %s: order number
+msgid "Payment for order #%s failed."
+msgstr "Оплата заказа №%s не прошла."
+
+msgid "Payment failed."
+msgstr "Оплата не прошла."
+
+msgid "Back to courses"
+msgstr "Вернуться к курсам"
